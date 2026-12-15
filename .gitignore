@@ -1,0 +1,22 @@
+node_modules/
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+dist/
+build/
+
+# Additional project & OS ignores
+*.py[cod]
+*$py.class
+env/
+backend/data/
+backend/static/uploads/*
+!backend/static/uploads/.gitkeep
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
