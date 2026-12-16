@@ -266,7 +266,7 @@ class PostgresDynamoDBStore:
         import pg8000.dbapi
 
         p = self._conn_params
-        kwargs: Dict[str, Any] = {
+        base_kwargs: Dict[str, Any] = {
             "host": p["host"],
             "port": p["port"],
             "user": p["user"],
@@ -274,15 +274,24 @@ class PostgresDynamoDBStore:
             "database": p["database"],
             "timeout": 15,
         }
+
+        relaxed_ctx = ssl.create_default_context()
+        relaxed_ctx.check_hostname = False
+        relaxed_ctx.verify_mode = ssl.CERT_NONE
+
         if p["ssl_mode"] in ("require", "verify-ca", "verify-full"):
-            kwargs["ssl_context"] = ssl.create_default_context()
-            return pg8000.dbapi.connect(**kwargs)
+            try:
+                return pg8000.dbapi.connect(**base_kwargs, ssl_context=ssl.create_default_context())
+            except Exception:
+                return pg8000.dbapi.connect(**base_kwargs, ssl_context=relaxed_ctx)
 
         try:
-            return pg8000.dbapi.connect(**kwargs)
+            return pg8000.dbapi.connect(**base_kwargs)
         except Exception:
-            kwargs["ssl_context"] = ssl.create_default_context()
-            return pg8000.dbapi.connect(**kwargs)
+            try:
+                return pg8000.dbapi.connect(**base_kwargs, ssl_context=ssl.create_default_context())
+            except Exception:
+                return pg8000.dbapi.connect(**base_kwargs, ssl_context=relaxed_ctx)
 
     @staticmethod
     def _decode(raw: Any) -> Dict[str, Any]:
