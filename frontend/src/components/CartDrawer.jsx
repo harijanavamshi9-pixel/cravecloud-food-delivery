@@ -69,7 +69,7 @@ export default function CartDrawer() {
 
       {/* Slide-Over Cart Drawer */}
       {drawerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-sm">
           <div
             className="flex h-full w-full max-w-md flex-col bg-white shadow-2xl animate-slide-up"
             onClick={(e) => e.stopPropagation()}

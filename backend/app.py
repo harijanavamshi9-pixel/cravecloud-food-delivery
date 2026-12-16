@@ -51,6 +51,19 @@ def create_app(test_config=None) -> Flask:
     def serve_uploaded_file(filename):
         return send_from_directory(app.config["UPLOAD_FOLDER"], filename)
 
+    @app.route("/", methods=["GET", "HEAD"])
+    def index():
+        return (
+            jsonify(
+                {
+                    "status": "ok",
+                    "service": "CraveCloud Food Delivery API",
+                    "health": "/api/health",
+                }
+            ),
+            200,
+        )
+
     @app.route("/api/health", methods=["GET"])
     def health():
         return (

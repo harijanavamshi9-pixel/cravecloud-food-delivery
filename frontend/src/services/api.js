@@ -1,10 +1,11 @@
 import axios from 'axios';
 
-const API_BASE = import.meta.env.VITE_API_URL || '';
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 
 export const api = axios.create({
   baseURL: `${API_BASE}/api`,
   headers: { 'Content-Type': 'application/json' },
+  timeout: 65000,
 });
 
 api.interceptors.request.use((config) => {
@@ -17,6 +18,23 @@ api.interceptors.request.use((config) => {
   }
   return config;
 });
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const config = error.config;
+    const status = error.response?.status;
+    const isTransient = !error.response || status === 502 || status === 503 || status === 504;
+    if (config && config.method === 'get' && isTransient) {
+      config.__retryCount = (config.__retryCount || 0) + 1;
+      if (config.__retryCount <= 2) {
+        await new Promise((r) => setTimeout(r, 2500));
+        return api(config);
+      }
+    }
+    return Promise.reject(error);
+  }
+);
 
 export function resolveImageUrl(url) {
   if (!url) return '';
