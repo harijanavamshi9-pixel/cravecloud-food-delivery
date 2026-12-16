@@ -61,7 +61,14 @@ export default function AuthPage() {
         routeAfterAuth(userObj);
       }
     } catch (err) {
-      setError(err.response?.data?.error || 'Authentication failed. Check your credentials.');
+      const apiErr = err.response?.data?.error;
+      if (mode === 'login' && err.response?.status === 401) {
+        setError(
+          `${apiErr || 'Invalid email or password'}. If you haven't created this account on the live site yet, click "Create Account" above.`
+        );
+      } else {
+        setError(apiErr || 'Authentication failed. Check your credentials.');
+      }
     } finally {
       setLoading(false);
     }

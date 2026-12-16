@@ -1,7 +1,9 @@
 import json
 import os
+import ssl
 import threading
 from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qs, unquote, urlparse
 
 import boto3
 from boto3.dynamodb.conditions import Attr, Key
@@ -40,7 +42,7 @@ class LocalDynamoDBStore:
         return data
 
     def _write_db(self, data: Dict[str, Dict[str, Any]]) -> None:
-        tmp_path = f"{self.db_path}.tmp"
+        tmp_path = f"{self.db_path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
         os.replace(tmp_path, self.db_path)
@@ -236,16 +238,187 @@ class AWSDynamoDBStore:
         return items
 
 
+class PostgresDynamoDBStore:
+    """Persistent PostgreSQL store mirroring DynamoDB table semantics when DATABASE_URL is configured."""
+
+    def __init__(self, database_url: str, table_names: Dict[str, str]):
+        self.database_url = database_url
+        self.table_names = table_names
+        self._lock = threading.RLock()
+        self._conn_params = self._parse_url(database_url)
+
+    @staticmethod
+    def _parse_url(url: str) -> Dict[str, Any]:
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        ssl_mode = (query.get("sslmode") or [""])[0].lower()
+        params: Dict[str, Any] = {
+            "host": parsed.hostname or "localhost",
+            "port": parsed.port or 5432,
+            "user": unquote(parsed.username or "postgres"),
+            "password": unquote(parsed.password or ""),
+            "database": (parsed.path or "/postgres").lstrip("/") or "postgres",
+            "ssl_mode": ssl_mode,
+        }
+        return params
+
+    def _connect(self):
+        import pg8000.dbapi
+
+        p = self._conn_params
+        kwargs: Dict[str, Any] = {
+            "host": p["host"],
+            "port": p["port"],
+            "user": p["user"],
+            "password": p["password"],
+            "database": p["database"],
+            "timeout": 15,
+        }
+        if p["ssl_mode"] in ("require", "verify-ca", "verify-full"):
+            kwargs["ssl_context"] = ssl.create_default_context()
+            return pg8000.dbapi.connect(**kwargs)
+
+        try:
+            return pg8000.dbapi.connect(**kwargs)
+        except Exception:
+            kwargs["ssl_context"] = ssl.create_default_context()
+            return pg8000.dbapi.connect(**kwargs)
+
+    @staticmethod
+    def _decode(raw: Any) -> Dict[str, Any]:
+        if isinstance(raw, dict):
+            return dict(raw)
+        return json.loads(raw)
+
+    def ensure_tables(self) -> List[str]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS cravecloud_store (
+                        table_name TEXT NOT NULL,
+                        item_key TEXT NOT NULL,
+                        data JSONB NOT NULL,
+                        updated_at TIMESTAMPTZ DEFAULT NOW(),
+                        PRIMARY KEY (table_name, item_key)
+                    )
+                    """
+                )
+                conn.commit()
+                cur.close()
+            finally:
+                conn.close()
+            return list(self.table_names.values())
+
+    def put_item(self, table_name: str, key_field: str, item: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                payload = json.dumps(item)
+                cur.execute(
+                    """
+                    INSERT INTO cravecloud_store (table_name, item_key, data, updated_at)
+                    VALUES (%s, %s, %s::jsonb, NOW())
+                    ON CONFLICT (table_name, item_key)
+                    DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()
+                    """,
+                    (table_name, str(item[key_field]), payload),
+                )
+                conn.commit()
+                cur.close()
+                return dict(item)
+            finally:
+                conn.close()
+
+    def get_item(self, table_name: str, key_field: str, key_value: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT data FROM cravecloud_store WHERE table_name = %s AND item_key = %s",
+                    (table_name, str(key_value)),
+                )
+                row = cur.fetchone()
+                cur.close()
+                return self._decode(row[0]) if row else None
+            finally:
+                conn.close()
+
+    def update_item(
+        self, table_name: str, key_field: str, key_value: str, updates: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            existing = self.get_item(table_name, key_field, key_value)
+            if not existing:
+                return None
+            existing.update(updates)
+            return self.put_item(table_name, key_field, existing)
+
+    def delete_item(self, table_name: str, key_field: str, key_value: str) -> bool:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    "DELETE FROM cravecloud_store WHERE table_name = %s AND item_key = %s",
+                    (table_name, str(key_value)),
+                )
+                deleted = cur.rowcount > 0
+                conn.commit()
+                cur.close()
+                return deleted
+            finally:
+                conn.close()
+
+    def scan_items(
+        self, table_name: str, filters: Optional[Dict[str, Any]] = None
+    ) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT data FROM cravecloud_store WHERE table_name = %s",
+                    (table_name,),
+                )
+                rows = cur.fetchall()
+                cur.close()
+            finally:
+                conn.close()
+            items = [self._decode(r[0]) for r in rows]
+            if not filters:
+                return items
+            return [
+                item
+                for item in items
+                if all(item.get(k) == v for k, v in filters.items())
+            ]
+
+    def query_index(
+        self, table_name: str, index_name: str, attr_name: str, attr_value: Any
+    ) -> List[Dict[str, Any]]:
+        return self.scan_items(table_name, {attr_name: attr_value})
+
+
 class DatabaseService:
-    """Unified repository layer over AWS DynamoDB or LocalDynamoDBStore."""
+    """Unified repository layer over AWS DynamoDB, PostgreSQL, or LocalDynamoDBStore."""
 
     def __init__(self):
         self.tables = Config.TABLES
         self.backend_mode = Config.STORAGE_BACKEND
         if self.backend_mode == "aws" or Config.DYNAMODB_ENDPOINT_URL:
             self.store = AWSDynamoDBStore(self.tables)
+            self.driver_name = "aws_dynamodb"
+        elif Config.DATABASE_URL:
+            self.store = PostgresDynamoDBStore(Config.DATABASE_URL, self.tables)
+            self.driver_name = "postgresql"
         else:
             self.store = LocalDynamoDBStore(Config.LOCAL_DB_PATH, self.tables)
+            self.driver_name = "local_json"
 
     def init_tables(self) -> List[str]:
         return self.store.ensure_tables()

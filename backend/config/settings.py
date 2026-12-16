@@ -16,8 +16,9 @@ class Config:
     )
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=int(os.environ.get("JWT_EXPIRES_HOURS", "24")))
 
-    # Storage mode: 'local' for zero-config local execution, 'aws' for AWS DynamoDB / DynamoDB Local
+    # Storage mode: 'local' (JSON or PostgreSQL via DATABASE_URL), 'aws' (AWS DynamoDB)
     STORAGE_BACKEND = os.environ.get("STORAGE_BACKEND", "local").lower()
+    DATABASE_URL = os.environ.get("DATABASE_URL") or None
 
     # AWS Settings (uses IAM Role automatically on EC2 if keys are empty)
     AWS_REGION = os.environ.get("AWS_REGION", "ap-south-1")

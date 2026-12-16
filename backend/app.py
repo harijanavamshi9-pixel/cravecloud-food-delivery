@@ -72,6 +72,7 @@ def create_app(test_config=None) -> Flask:
                     "status": "ok",
                     "service": "CraveCloud Food Delivery API",
                     "storage_backend": Config.STORAGE_BACKEND,
+                    "storage_driver": getattr(db, "driver_name", Config.STORAGE_BACKEND),
                     "aws_region": Config.AWS_REGION,
                     "sns_configured": bool(Config.SNS_TOPIC_ARN),
                 }
