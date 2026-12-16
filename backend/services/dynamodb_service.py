@@ -1,9 +1,7 @@
 import json
 import os
-import ssl
 import threading
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qs, unquote, urlparse
 
 import boto3
 from boto3.dynamodb.conditions import Attr, Key
@@ -242,56 +240,18 @@ class PostgresDynamoDBStore:
     """Persistent PostgreSQL store mirroring DynamoDB table semantics when DATABASE_URL is configured."""
 
     def __init__(self, database_url: str, table_names: Dict[str, str]):
-        self.database_url = database_url
+        self.database_url = (
+            "postgresql://" + database_url[len("postgres://"):]
+            if database_url.startswith("postgres://")
+            else database_url
+        )
         self.table_names = table_names
         self._lock = threading.RLock()
-        self._conn_params = self._parse_url(database_url)
-
-    @staticmethod
-    def _parse_url(url: str) -> Dict[str, Any]:
-        parsed = urlparse(url)
-        query = parse_qs(parsed.query)
-        ssl_mode = (query.get("sslmode") or [""])[0].lower()
-        params: Dict[str, Any] = {
-            "host": parsed.hostname or "localhost",
-            "port": parsed.port or 5432,
-            "user": unquote(parsed.username or "postgres"),
-            "password": unquote(parsed.password or ""),
-            "database": (parsed.path or "/postgres").lstrip("/") or "postgres",
-            "ssl_mode": ssl_mode,
-        }
-        return params
 
     def _connect(self):
-        import pg8000.dbapi
+        import psycopg
 
-        p = self._conn_params
-        base_kwargs: Dict[str, Any] = {
-            "host": p["host"],
-            "port": p["port"],
-            "user": p["user"],
-            "password": p["password"],
-            "database": p["database"],
-            "timeout": 15,
-        }
-
-        relaxed_ctx = ssl.create_default_context()
-        relaxed_ctx.check_hostname = False
-        relaxed_ctx.verify_mode = ssl.CERT_NONE
-
-        if p["ssl_mode"] in ("require", "verify-ca", "verify-full"):
-            try:
-                return pg8000.dbapi.connect(**base_kwargs, ssl_context=ssl.create_default_context())
-            except Exception:
-                return pg8000.dbapi.connect(**base_kwargs, ssl_context=relaxed_ctx)
-
-        try:
-            return pg8000.dbapi.connect(**base_kwargs)
-        except Exception:
-            try:
-                return pg8000.dbapi.connect(**base_kwargs, ssl_context=ssl.create_default_context())
-            except Exception:
-                return pg8000.dbapi.connect(**base_kwargs, ssl_context=relaxed_ctx)
+        return psycopg.connect(self.database_url, connect_timeout=15)
 
     @staticmethod
     def _decode(raw: Any) -> Dict[str, Any]:
