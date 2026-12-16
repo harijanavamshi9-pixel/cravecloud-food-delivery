@@ -1,7 +1,8 @@
-import { RefreshCw, Star, X } from 'lucide-react';
+import { FastForward, MapPin, Navigation, RefreshCw, Star, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import OrderTimeline from '../components/OrderTimeline';
+import PaymentModal from '../components/PaymentModal';
 import VegBadge from '../components/VegBadge';
 import { orderAPI, reviewAPI } from '../services/api';
 import { useCart } from '../services/CartContext';
@@ -14,6 +15,11 @@ export default function OrdersPage() {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState('all');
+
+  // Live tracker & payment modals
+  const [trackingOrderId, setTrackingOrderId] = useState(highlightId || null);
+  const [payingOrder, setPayingOrder] = useState(null);
+  const [simulating, setSimulating] = useState(false);
 
   // Review modal state
   const [reviewOrder, setReviewOrder] = useState(null);
@@ -38,6 +44,12 @@ export default function OrdersPage() {
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (highlightId) {
+      setTrackingOrderId(highlightId);
+    }
+  }, [highlightId]);
+
   const handleCancel = async (orderId) => {
     const reason = window.prompt('Optional cancellation reason:', 'Changed my mind');
     if (reason === null) return;
@@ -50,13 +62,17 @@ export default function OrdersPage() {
     }
   };
 
-  const handlePayNow = async (orderId) => {
+  const handleSimulateNext = async (orderId) => {
+    setSimulating(true);
     try {
-      await orderAPI.pay(orderId, { payment_method: 'UPI' });
-      showToast('Payment completed!');
-      loadOrders();
+      const res = await orderAPI.simulateNext(orderId);
+      const nextStatus = res.data.order?.order_status?.replace(/_/g, ' ');
+      showToast(`Order updated to ${nextStatus} (AWS SNS notification sent)`);
+      await loadOrders();
     } catch (err) {
-      showToast(err.response?.data?.error || 'Payment failed', 'error');
+      showToast(err.response?.data?.error || 'Could not advance order step', 'error');
+    } finally {
+      setSimulating(false);
     }
   };
 
@@ -169,7 +185,9 @@ export default function OrdersPage() {
                     </div>
                     <p className="mt-0.5 text-xs text-stone-500">
                       Placed on {new Date(order.created_at).toLocaleString()} •{' '}
-                      {order.payment_method} ({order.payment_status.toUpperCase()})
+                      {order.payment_method}
+                      {order.payment_details?.upi_id ? ` (${order.payment_details.upi_id})` : ''} (
+                      {(order.payment_status || 'pending').toUpperCase()})
                     </p>
                   </div>
 
@@ -178,14 +196,23 @@ export default function OrdersPage() {
                       ₹{Number(order.total_amount).toFixed(2)}
                     </p>
                     <div className="mt-1 flex flex-wrap justify-end gap-2">
+                      {!['delivered', 'cancelled', 'rejected'].includes(order.order_status) && (
+                        <button
+                          type="button"
+                          onClick={() => setTrackingOrderId(order.order_id)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-brand-500 px-3 py-1 text-xs font-bold text-white hover:bg-brand-600"
+                        >
+                          <Navigation className="h-3 w-3" /> Track Live
+                        </button>
+                      )}
                       {order.payment_status === 'pending' &&
                         !['cancelled', 'rejected'].includes(order.order_status) && (
                           <button
                             type="button"
-                            onClick={() => handlePayNow(order.order_id)}
+                            onClick={() => setPayingOrder(order)}
                             className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-bold text-white hover:bg-emerald-700"
                           >
-                            Pay Now
+                            Pay via UPI / Card
                           </button>
                         )}
                       {canCancel && (
@@ -238,6 +265,106 @@ export default function OrdersPage() {
           })}
         </div>
       )}
+
+      {/* Live Order Tracker Modal */}
+      {(() => {
+        const trackedOrder = orders.find((o) => o.order_id === trackingOrderId);
+        if (!trackedOrder) return null;
+        const isActive = !['delivered', 'cancelled', 'rejected'].includes(trackedOrder.order_status);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm">
+            <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl animate-slide-up space-y-5">
+              <div className="flex items-start justify-between gap-4 border-b border-stone-100 pb-4">
+                <div>
+                  <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-[11px] font-extrabold uppercase text-brand-700">
+                    Live Order Tracker • #{trackedOrder.order_id.slice(-6).toUpperCase()}
+                  </span>
+                  <h3 className="mt-1 font-display text-xl font-extrabold text-stone-900">
+                    {trackedOrder.restaurant_name}
+                  </h3>
+                  <p className="text-xs text-stone-500">
+                    {trackedOrder.payment_method}
+                    {trackedOrder.payment_details?.upi_id ? ` (${trackedOrder.payment_details.upi_id})` : ''} •{' '}
+                    {(trackedOrder.payment_status || 'pending').toUpperCase()}
+                    {trackedOrder.transaction_id ? ` • Txn ${trackedOrder.transaction_id}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTrackingOrderId(null)}
+                  className="rounded-xl p-1.5 text-stone-400 hover:bg-stone-100"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <OrderTimeline order={trackedOrder} />
+
+              <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                <div className="rounded-xl bg-stone-50 p-3.5">
+                  <p className="font-bold uppercase tracking-wider text-stone-400">Delivery Address</p>
+                  <p className="mt-1 flex items-start gap-1.5 font-semibold text-stone-800">
+                    <MapPin className="h-3.5 w-3.5 shrink-0 text-brand-500 mt-0.5" />
+                    <span>
+                      {trackedOrder.delivery_address?.street}, {trackedOrder.delivery_address?.city} -{' '}
+                      {trackedOrder.delivery_address?.pincode}
+                    </span>
+                  </p>
+                </div>
+                <div className="rounded-xl bg-stone-50 p-3.5">
+                  <p className="font-bold uppercase tracking-wider text-stone-400">Delivery Partner</p>
+                  <p className="mt-1 font-semibold text-stone-800">
+                    {trackedOrder.delivery_partner_name
+                      ? `🛵 ${trackedOrder.delivery_partner_name} (${trackedOrder.delivery_partner_phone})`
+                      : 'Assigning nearest delivery partner...'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4">
+                <span className="text-xs text-stone-500">
+                  Total Paid: <strong className="text-stone-900">₹{Number(trackedOrder.total_amount).toFixed(2)}</strong>
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {isActive && (
+                    <button
+                      type="button"
+                      disabled={simulating}
+                      onClick={() => handleSimulateNext(trackedOrder.order_id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-stone-900 px-4 py-2 text-xs font-bold text-white hover:bg-stone-800 disabled:opacity-60"
+                    >
+                      <FastForward className="h-3.5 w-3.5" />
+                      {simulating ? 'Updating...' : 'Simulate Next Delivery Step'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setTrackingOrderId(null)}
+                    className="rounded-xl border border-stone-200 px-4 py-2 text-xs font-bold text-stone-700 hover:bg-stone-50"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* UPI / Card / NetBanking Payment Modal for Pending Orders */}
+      <PaymentModal
+        open={Boolean(payingOrder)}
+        amount={payingOrder?.total_amount}
+        initialMethod="UPI"
+        onClose={() => setPayingOrder(null)}
+        onConfirm={async ({ payment_method, payment_details }) => {
+          if (!payingOrder) return;
+          await orderAPI.pay(payingOrder.order_id, { payment_method, payment_details });
+          showToast(`Paid via ${payment_method}!`);
+          setPayingOrder(null);
+          await loadOrders();
+        }}
+      />
 
       {/* Review Modal */}
       {reviewOrder && (

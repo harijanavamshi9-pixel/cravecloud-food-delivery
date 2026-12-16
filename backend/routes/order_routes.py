@@ -77,6 +77,13 @@ def place_order():
     )
 
     payment_method = (data.get("payment_method") or "UPI").strip()
+    payment_details = data.get("payment_details") or {}
+    if payment_method == "UPI" and payment_details.get("upi_id"):
+        upi_id = str(payment_details["upi_id"]).strip()
+        if "@" not in upi_id or len(upi_id) < 4:
+            return jsonify({"error": "Please enter a valid UPI ID (e.g. name@okaxis)"}), 400
+        payment_details = {**payment_details, "upi_id": upi_id}
+
     pay_now = bool(data.get("pay_now", payment_method != "Cash on Delivery"))
     payment_status = "paid" if pay_now else "pending"
 
@@ -102,6 +109,7 @@ def place_order():
         "tax_amount": bill["tax_amount"],
         "total_amount": bill["total_amount"],
         "payment_method": payment_method,
+        "payment_details": payment_details,
         "payment_status": payment_status,
         "transaction_id": generate_id("txn") if payment_status == "paid" else None,
         "order_status": "placed",
@@ -142,9 +150,18 @@ def pay_order(order_id: str):
         return jsonify({"order": order, "message": "Order already paid"}), 200
 
     data = request.get_json(silent=True) or {}
+    payment_method = (data.get("payment_method") or order.get("payment_method") or "UPI").strip()
+    payment_details = data.get("payment_details") or order.get("payment_details") or {}
+    if payment_method == "UPI" and payment_details.get("upi_id"):
+        upi_id = str(payment_details["upi_id"]).strip()
+        if "@" not in upi_id or len(upi_id) < 4:
+            return jsonify({"error": "Please enter a valid UPI ID (e.g. name@okaxis)"}), 400
+        payment_details = {**payment_details, "upi_id": upi_id}
+
     updates = {
         "payment_status": "paid",
-        "payment_method": (data.get("payment_method") or order.get("payment_method") or "UPI").strip(),
+        "payment_method": payment_method,
+        "payment_details": payment_details,
         "transaction_id": generate_id("txn"),
         "updated_at": utc_now_iso(),
     }
@@ -317,5 +334,68 @@ def cancel_order(order_id: str):
     extra = "Your payment will be refunded shortly." if updates.get("payment_status") == "refunded" else ""
     sns_result = sns_service.publish_order_event(
         "ORDER_CANCELLED", updated, target_user_ids=targets, extra=extra
+    )
+    return jsonify({"order": updated, "notification": sns_result}), 200
+
+
+SIMULATION_SEQUENCE = [
+    ("placed", "accepted", "ORDER_ACCEPTED", "Accepted by restaurant"),
+    ("accepted", "preparing", "ORDER_PREPARING", "Chef started preparing your meal"),
+    ("preparing", "ready_for_pickup", "ORDER_READY", "Packed and ready for delivery partner"),
+    ("ready_for_pickup", "out_for_delivery", "OUT_FOR_DELIVERY", "Picked up and out for delivery"),
+    ("out_for_delivery", "delivered", "ORDER_DELIVERED", "Delivered at your doorstep"),
+]
+
+
+@order_bp.route("/<order_id>/simulate-next", methods=["POST"])
+@role_required("customer")
+def simulate_next_order_step(order_id: str):
+    """Advance an active order by one step for live customer tracking demonstration."""
+    user_id = get_jwt_identity()
+    order = db.get("orders", "order_id", order_id)
+    if not order:
+        return jsonify({"error": "Order not found"}), 404
+    if order.get("customer_id") != user_id:
+        return jsonify({"error": "Unauthorized"}), 403
+
+    current = order.get("order_status")
+    step = next((s for s in SIMULATION_SEQUENCE if s[0] == current), None)
+    if not step:
+        return jsonify({"error": f"Order in '{current}' state cannot advance further"}), 400
+
+    _, next_status, event_type, note = step
+    now = utc_now_iso()
+    history = list(order.get("status_history") or [])
+    updates = {
+        "order_status": next_status,
+        "updated_at": now,
+    }
+
+    if next_status == "out_for_delivery" and not order.get("delivery_partner_id"):
+        partners = db.scan("delivery_partners")
+        partner = partners[0] if partners else None
+        if partner:
+            updates["delivery_partner_id"] = partner["partner_id"]
+            updates["delivery_partner_name"] = partner["name"]
+            updates["delivery_partner_phone"] = partner.get("phone", "+91 98450 55667")
+            note = f"{partner['name']} picked up your order and is on the way!"
+
+    if next_status == "delivered" and order.get("payment_status") == "pending":
+        updates["payment_status"] = "paid"
+        updates["transaction_id"] = generate_id("txn")
+
+    history.append(
+        {
+            "status": next_status,
+            "timestamp": now,
+            "note": note,
+            "updated_by": "live_tracker_sim",
+        }
+    )
+    updates["status_history"] = history
+
+    updated = db.update("orders", "order_id", order_id, updates)
+    sns_result = sns_service.publish_order_event(
+        event_type, updated, target_user_ids=[user_id]
     )
     return jsonify({"order": updated, "notification": sns_result}), 200

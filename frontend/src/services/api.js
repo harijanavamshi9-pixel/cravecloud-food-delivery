@@ -92,6 +92,7 @@ export const orderAPI = {
   get: (id) => api.get(`/orders/${id}`),
   updateStatus: (id, data) => api.put(`/orders/${id}/status`, data),
   cancel: (id, reason) => api.post(`/orders/${id}/cancel`, { reason }),
+  simulateNext: (id) => api.post(`/orders/${id}/simulate-next`),
 };
 
 export const deliveryAPI = {

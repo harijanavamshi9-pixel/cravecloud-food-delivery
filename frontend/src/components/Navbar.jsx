@@ -133,7 +133,7 @@ export default function Navbar() {
                 className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-semibold text-stone-700 hover:bg-stone-100"
               >
                 <Package className="h-4 w-4 text-brand-500" />
-                <span className="hidden sm:inline">Orders</span>
+                <span className="hidden sm:inline">Track Orders</span>
               </Link>
               <button
                 type="button"

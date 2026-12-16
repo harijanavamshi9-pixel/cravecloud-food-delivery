@@ -1,6 +1,7 @@
 import { CheckCircle2, CreditCard, MapPin, Plus, ShieldCheck, Smartphone, Wallet } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import PaymentModal from '../components/PaymentModal';
 import VegBadge from '../components/VegBadge';
 import { authAPI, orderAPI } from '../services/api';
 import { useAuth } from '../services/AuthContext';
@@ -32,6 +33,8 @@ export default function CheckoutPage() {
     landmark: '',
   });
   const [paymentMethod, setPaymentMethod] = useState('UPI');
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [pendingAddress, setPendingAddress] = useState(null);
   const [couponCode, setCouponCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -57,28 +60,58 @@ export default function CheckoutPage() {
     }
   };
 
-  const handlePlaceOrder = async () => {
-    setError('');
-    const chosenAddress = addresses.find((a) => a.address_id === selectedAddressId);
-    if (!chosenAddress) {
-      setError('Please select or add a delivery address first');
-      return;
+  const resolveChosenAddress = async () => {
+    let chosenAddress = addresses.find((a) => a.address_id === selectedAddressId);
+    if (!chosenAddress && showNewAddr && newAddr.street.trim() && newAddr.city.trim() && newAddr.pincode.trim()) {
+      const res = await authAPI.addAddress({ ...newAddr, is_default: true });
+      await refreshUser();
+      chosenAddress = res.data.address;
+      setSelectedAddressId(chosenAddress.address_id);
+      setShowNewAddr(false);
     }
+    return chosenAddress;
+  };
 
+  const submitOrder = async (chosenAddress, payPayload) => {
     setSubmitting(true);
     try {
       const res = await orderAPI.place({
         delivery_address: chosenAddress,
-        payment_method: paymentMethod,
-        pay_now: paymentMethod !== 'Cash on Delivery',
+        payment_method: payPayload.payment_method,
+        payment_details: payPayload.payment_details || {},
+        pay_now: payPayload.pay_now,
       });
       await fetchCart();
+      setPaymentModalOpen(false);
       showToast('Order placed! AWS SNS confirmation sent.');
       navigate(`/orders?highlight=${res.data.order.order_id}`);
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to place order');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handlePlaceOrder = async () => {
+    setError('');
+    try {
+      const chosenAddress = await resolveChosenAddress();
+      if (!chosenAddress) {
+        setError('Please select or fill in a delivery address first');
+        return;
+      }
+
+      if (paymentMethod === 'Cash on Delivery') {
+        await submitOrder(chosenAddress, {
+          payment_method: 'Cash on Delivery',
+          pay_now: false,
+        });
+      } else {
+        setPendingAddress(chosenAddress);
+        setPaymentModalOpen(true);
+      }
+    } catch (err) {
+      setError(err.response?.data?.error || 'Could not save delivery address');
     }
   };
 
@@ -341,11 +374,26 @@ export default function CheckoutPage() {
                 ? 'Placing Order...'
                 : paymentMethod === 'Cash on Delivery'
                   ? `Place COD Order • ₹${Number(bill.total_amount || 0).toFixed(2)}`
-                  : `Pay ₹${Number(bill.total_amount || 0).toFixed(2)} & Place Order`}
+                  : `Proceed to ${paymentMethod} Payment • ₹${Number(bill.total_amount || 0).toFixed(2)}`}
             </button>
           </div>
         </div>
       </div>
+
+      <PaymentModal
+        open={paymentModalOpen}
+        amount={bill.total_amount}
+        initialMethod={paymentMethod}
+        onClose={() => setPaymentModalOpen(false)}
+        onConfirm={async ({ payment_method, payment_details }) => {
+          if (!pendingAddress) return;
+          await submitOrder(pendingAddress, {
+            payment_method,
+            payment_details,
+            pay_now: true,
+          });
+        }}
+      />
     </div>
   );
 }

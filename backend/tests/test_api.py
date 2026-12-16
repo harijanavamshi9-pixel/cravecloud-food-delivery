@@ -248,3 +248,52 @@ def test_owner_menu_crud_analytics_and_filters(client):
     assert r_replace.status_code == 200
     assert r_replace.get_json()["restaurant_id"] == "rest_02"
 
+
+def test_upi_payment_details_and_live_tracking_simulation(client):
+    cust_token = _login(client, "customer@cravecloud.com", "Customer@123")
+    client.delete("/api/cart", headers={"Authorization": f"Bearer {cust_token}"})
+    client.post(
+        "/api/cart/items",
+        headers={"Authorization": f"Bearer {cust_token}"},
+        json={"food_id": "food_01", "quantity": 1},
+    )
+
+    # Invalid UPI ID rejected
+    bad_upi = client.post(
+        "/api/orders",
+        headers={"Authorization": f"Bearer {cust_token}"},
+        json={
+            "delivery_address": {"street": "12th Main", "city": "Bengaluru", "pincode": "560038"},
+            "payment_method": "UPI",
+            "payment_details": {"upi_id": "invalid-upi"},
+            "pay_now": True,
+        },
+    )
+    assert bad_upi.status_code == 400
+
+    # Valid UPI order accepted & stored
+    ok_upi = client.post(
+        "/api/orders",
+        headers={"Authorization": f"Bearer {cust_token}"},
+        json={
+            "delivery_address": {"street": "12th Main", "city": "Bengaluru", "pincode": "560038"},
+            "payment_method": "UPI",
+            "payment_details": {"upi_app": "Google Pay", "upi_id": "demo@okaxis"},
+            "pay_now": True,
+        },
+    )
+    assert ok_upi.status_code == 201
+    order = ok_upi.get_json()["order"]
+    assert order["payment_details"]["upi_id"] == "demo@okaxis"
+    assert order["payment_status"] == "paid"
+
+    # Simulate all 5 tracking transitions through delivered
+    expected_statuses = ["accepted", "preparing", "ready_for_pickup", "out_for_delivery", "delivered"]
+    for exp in expected_statuses:
+        sim = client.post(
+            f"/api/orders/{order['order_id']}/simulate-next",
+            headers={"Authorization": f"Bearer {cust_token}"},
+        )
+        assert sim.status_code == 200
+        assert sim.get_json()["order"]["order_status"] == exp
+
